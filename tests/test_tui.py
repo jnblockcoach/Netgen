@@ -88,16 +88,16 @@ def test_tui_train_subprocess_small_model():
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.click('#cmd-input')
             await pilot.pause()
-            for ch in 'train 001':
+            for ch in 'train 001 --epochs 1':
                 await pilot.press(ch)
             await pilot.press('enter')
             # wait for the subprocess worker to finish
             for _ in range(600):
                 await pilot.pause(0.05)
-                if not app.busy and '完成' in '\n'.join(app._log_lines):
+                if not app.busy and '任务结束' in '\n'.join(app._log_lines):
                     break
             log = '\n'.join(app._log_lines)
-            assert '完成' in log and '退出码 0' in log
+            assert '任务结束' in log and '退出码 0' in log
             # model should now be marked trained after auto-refresh
             table = app.query_one('#models-table')
             assert 'trained' in table.get_row_at(0)[4]
@@ -274,5 +274,64 @@ def test_tui_params_command_line_set():
             cfg = glob.glob(os.path.join(d, '001-*', 'config.py'))[0]
             assert read_config(cfg)['EPOCHS'] == 30
             assert 'updated' in '\n'.join(app._log_lines)
+
+    asyncio.run(_inner())
+
+
+def test_tui_params_dialog_save_and_train_epochs_used():
+    """参数表单设 EPOCHS=2 → 保存并训练 → 实际跑 2 epochs（config 生效）。"""
+    import os
+    d = tempfile.mkdtemp(prefix='ngtui_')
+    _make_models(d, n=1)
+    app = NetGenTui(models_dir=d)
+
+    async def _inner():
+        async with app.run_test(size=(120, 44)) as pilot:
+            app.action_params()
+            await pilot.pause()
+            # 设置 EPOCHS=2
+            await pilot.click('#p-epochs')
+            await pilot.pause()
+            for _ in range(4):
+                await pilot.press('backspace')
+            await pilot.pause()
+            for ch in '2':
+                await pilot.press(ch)
+            await pilot.pause()
+            await pilot.click('#p-train')
+            # 等待训练完成
+            for _ in range(600):
+                await pilot.pause(0.05)
+                if not app.busy and '任务结束' in '\n'.join(app._log_lines):
+                    break
+            log = '\n'.join(app._log_lines)
+            assert '退出码 0' in log
+            # config.py 中 EPOCHS=2 已写回，且训练确实跑了 2 epochs
+            import glob
+            from netgen.manager import read_config
+            cfg = glob.glob(os.path.join(d, '001-*', 'config.py'))[0]
+            assert read_config(cfg)['EPOCHS'] == 2
+            assert '2/2' in log and 'loss=' in log, log[-200:]
+
+    asyncio.run(_inner())
+
+
+def test_tui_quit_forced_while_busy():
+    """busy 时第一次 q 提示，第二次强制退出。"""
+    d = tempfile.mkdtemp(prefix='ngtui_')
+    _make_models(d, n=1)
+    app = NetGenTui(models_dir=d)
+
+    async def _inner():
+        async with app.run_test(size=(120, 40)) as pilot:
+            # 模拟 busy（不真正启动子进程）
+            app.busy = True
+            await pilot.press('q')
+            await pilot.pause()
+            assert app._quit_armed is True
+            assert app.is_running  # 未退出
+            await pilot.press('q')
+            await pilot.pause()
+            assert not app.is_running  # 已退出
 
     asyncio.run(_inner())

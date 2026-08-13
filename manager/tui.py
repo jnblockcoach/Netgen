@@ -297,6 +297,7 @@ class NetGenTui(App):
         Binding("ctrl+e", "focus_cmd", "命令栏"),
         Binding("escape", "focus_table", "表格"),
         Binding("q", "quit", "退出"),
+        Binding("ctrl+q", "quit", "退出"),
     ]
 
     # 表格排序键 → (排序函数)
@@ -325,6 +326,7 @@ class NetGenTui(App):
         self._log_lines: List[str] = []
         self._detail_text = ""
         self._selected = None  # 当前选中模型 id（刷新后保持）
+        self._proc = None      # 当前运行的子进程（退出时终止）
 
     # ── 界面组装 ──
 
@@ -501,17 +503,30 @@ class NetGenTui(App):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
             )
+            self._proc = proc
             while True:
                 line = await proc.stdout.readline()
                 if not line:
                     break
                 self._log(line.decode(errors="replace").rstrip())
             rc = await proc.wait()
+        except asyncio.CancelledError:
+            # 用户强制退出：终止子进程，避免残留训练
+            if self._proc and self._proc.returncode is None:
+                try:
+                    self._proc.terminate()
+                    self._log("✗ 任务已终止（用户退出）")
+                except Exception:
+                    pass
+            rc = 130
         except Exception as e:
             self._log(f"✗ 执行失败: {e}")
             rc = 1
-        self._log(f"✓ 完成（退出码 {rc}）")
-        self.busy = False
+        finally:
+            self._proc = None
+            self.busy = False
+            self._quit_armed = False
+        self._log(f"✓ 任务结束（退出码 {rc}）")
         self.action_refresh()
         if on_done:
             on_done(rc)
@@ -519,12 +534,18 @@ class NetGenTui(App):
     # ── 快捷键动作 ──
 
     def _train_id(self, ident: str, extra: List[str]) -> None:
+        """训练模型。默认尊重 config.py 的 EPOCHS（参数表单写回的值生效），
+        可用 --epochs N 显式覆盖。"""
         m = self._find_model(ident)
         if m is None:
             self._log(f"✗ 找不到模型: {ident}")
             return
+        cfg = read_config(os.path.join(m.folder_path, "config.py"))
+        epochs = cfg.get("EPOCHS", 30)
         if "--epochs" not in extra:
-            extra = ["--epochs", "1"] + extra  # 安全默认：1 epoch
+            if m.status != "trained" and epochs >= 20:
+                self._log(f"提示: {ident} 的 EPOCHS={epochs}（config.py）。"
+                          f"快速验证可加 --epochs 1 或按 o 调整参数。")
         self._run([PYTHON, os.path.join(m.folder_path, "train.py")] + extra,
                   cwd=m.folder_path)
 
@@ -626,7 +647,18 @@ class NetGenTui(App):
 
     def action_quit(self) -> None:
         if self.busy:
-            self.notify("有任务在运行，完成后退出更安全。再按一次 q 强制退出。",
+            if getattr(self, "_quit_armed", False):
+                # 第二次确认：终止子进程并退出
+                if self._proc and self._proc.returncode is None:
+                    try:
+                        self._proc.terminate()
+                        self._log("✗ 任务已终止，正在退出…")
+                    except Exception:
+                        pass
+                self.exit()
+                return
+            self._quit_armed = True
+            self.notify("有任务在运行。再按一次 q/ctrl+q 强制终止并退出。",
                         severity="warning")
             return
         self.exit()
