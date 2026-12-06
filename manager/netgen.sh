@@ -162,7 +162,25 @@ cmd_clean() {
 }
 
 cmd_export() {
-  ng export --dir "$MODELS_DIR" "$@"
+  local args=("$@")
+  local has_out=0
+  for a in "${args[@]:-}"; do
+    case "$a" in
+      --output|--output=*|-o) has_out=1 ;;
+    esac
+  done
+  if [[ $has_out -eq 0 ]]; then
+    local fmt="md"
+    local i
+    for ((i = 0; i < ${#args[@]}; i++)); do
+      case "${args[$i]}" in
+        --format) fmt="${args[$((i + 1))]:-md}" ;;
+        --format=*) fmt="${args[$i]#--format=}" ;;
+      esac
+    done
+    args+=("--output" "$MODELS_DIR/comparison_report.$fmt")
+  fi
+  ng export --dir "$MODELS_DIR" "${args[@]:-}"
 }
 
 cmd_archs() {
@@ -219,7 +237,7 @@ print(set_model_params(sys.argv[2], sys.argv[3], **over))
 PYEOF
 )"
       rc=$?
-      if [[ $rc -eq 0 ]]; then
+      if [[ $rc -eq 0 && "$err" != *"No recognized keys"* ]]; then
         echo "$err"
       else
         die "参数更新失败: $err"

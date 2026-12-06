@@ -36,8 +36,8 @@ def scan_models(directory: str) -> list[ModelInfo]:
         path = os.path.join(directory, name)
         if not os.path.isdir(path):
             continue
-        # Match pattern: NNN-arch-description
-        match = re.match(r'^(\d{3})-(.+)', name)
+        # Match pattern: NNN-arch-description (3+ digits: 1000+ models)
+        match = re.match(r'^(\d{3,})-(.+)', name)
         if not match:
             continue
         if not os.path.exists(os.path.join(path, 'config.py')):
@@ -377,14 +377,15 @@ def info_model(directory: str, identifier: str) -> str:
     if model.history:
         lines.append(f"")
         lines.append(f"  Training History ({len(model.history)} epochs):")
-        lines.append(f"  {'Epoch':>6s}  {'Loss':>10s}" +
-                     (f"  {'Acc':>10s}" if 'accuracy' in model.history[0] or 'acc' in model.history[0] else ""))
+        keys = [k for k in model.history[0].keys() if k != 'epoch'] or ['loss']
+        header = f"  {'Epoch':>6s}" + ''.join(f"  {k:>10s}" for k in keys)
+        lines.append(header)
         for h in model.history[:10]:
-            acc_str = ''
-            acc_val = h.get('accuracy', h.get('acc'))
-            if acc_val is not None:
-                acc_str = f"  {acc_val:10.4f}"
-            lines.append(f"  {h['epoch']:6d}  {h.get('loss', 0):10.4f}{acc_str}")
+            row = f"  {h['epoch']:6d}"
+            for k in keys:
+                v = h.get(k)
+                row += f"  {v:10.4f}" if isinstance(v, (int, float)) else f"  {'-':>10s}"
+            lines.append(row)
         if len(model.history) > 10:
             lines.append(f"  ... ({len(model.history) - 10} more epochs)")
 

@@ -40,6 +40,26 @@ from netgen.manager import (scan_models, read_config, update_config,
                             ModelInfo)  # noqa: E402
 
 
+def _extract_flag(args: List[str], flag: str):
+    """从参数列表抽出 `--flag value` 或 `--flag=value`，返回 (其余参数, flag对)。"""
+    rest: List[str] = []
+    vals: List[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == flag and i + 1 < len(args):
+            vals = [flag, args[i + 1]]
+            i += 2
+            continue
+        if a.startswith(flag + "="):
+            vals = [flag, a.split("=", 1)[1]]
+            i += 1
+            continue
+        rest.append(a)
+        i += 1
+    return rest, vals
+
+
 HELP_TEXT = """\
 NetGen TUI — 图形化命令行管理器
 
@@ -335,7 +355,7 @@ class NetGenTui(App):
         yield Static("", id="stat-bar")
         yield Horizontal(
             DataTable(id="models-table", cursor_type="row"),
-            VerticalScroll(Static("", id="detail-panel", markup=False),
+            VerticalScroll(Static("", id="detail-panel"),
                            id="detail-scroll"),
         )
         yield Static("", id="log-panel", markup=False)
@@ -374,7 +394,7 @@ class NetGenTui(App):
                 metric = f"{m.best_metric_name}={m.best_metric_value:.4f}"
             table.add_row(str(m.index), m.architecture, f"{m.params:,}",
                           m.dataset, m.status, metric, m.tier,
-                          key=str(m.index))
+                          key=m.folder_name)  # 唯一 key（编号可能重复）
         # 保持选中：若之前有选中且仍存在，光标移回该行并刷新详情
         sel = self._selected
         if sel:
@@ -402,12 +422,21 @@ class NetGenTui(App):
                 except Exception:
                     pass
                 self._show_detail(str(self.models[0].index))
+            else:
+                self._selected = None
+                self._detail_text = ""
+                self.query_one("#detail-panel", Static).update("")
         elif self.models:
             try:
                 table.move_cursor(row=0)
             except Exception:
                 pass
             self._show_detail(str(self.models[0].index))
+        else:
+            # 目录已空：清空详情面板，避免残留旧模型信息
+            self._selected = None
+            self._detail_text = ""
+            self.query_one("#detail-panel", Static).update("")
         total = len(self.models)
         self.query_one("#stat-bar", Static).update(
             f"  {self.models_dir}  |  {total} 个模型（{trained} 已训练）  |  "
@@ -415,17 +444,12 @@ class NetGenTui(App):
             f"{'忙（任务运行中…）' if self.busy else '空闲'}")
 
     def _selected_id(self) -> Optional[str]:
-        table = self.query_one("#models-table", DataTable)
-        try:
-            row_key = table.cursor_row
-        except Exception:
-            return None
-        if row_key is None:
-            return None
-        try:
-            return table.get_row_at(row_key)[0]
-        except Exception:
-            return None
+        """返回选中模型的标识（folder_name，唯一）。"""
+        if self._selected:
+            return self._selected
+        if self.models:
+            return self.models[0].folder_name
+        return None
 
     def _find_model(self, ident: str) -> Optional[ModelInfo]:
         if not ident:
@@ -458,12 +482,13 @@ class NetGenTui(App):
             self._detail_text = ""
             panel.update("")
             return
+        from rich.markup import escape
         lines = [
-            f"[b]{m.folder_name}[/b]",
-            f"架构: {m.architecture}",
+            f"[b]{escape(m.folder_name)}[/b]",
+            f"架构: {escape(m.architecture)}",
             f"参数: {m.params:,}",
-            f"数据集: {m.dataset}",
-            f"状态: {m.status}",
+            f"数据集: {escape(m.dataset)}",
+            f"状态: {escape(m.status)}",
         ]
         if m.best_metric_value is not None:
             lines.append(f"最佳: {m.best_metric_name}={m.best_metric_value:.4f}")
@@ -476,7 +501,7 @@ class NetGenTui(App):
             try:
                 with open(log_path, encoding="utf-8", errors="replace") as f:
                     tail = f.readlines()[-12:]
-                lines.extend(l.rstrip() for l in tail)
+                lines.extend(escape(l.rstrip()) for l in tail)
             except OSError:
                 pass
         self._detail_text = "\n".join(lines)
@@ -493,10 +518,11 @@ class NetGenTui(App):
                    on_done=None) -> None:
         """异步跑子进程，stdout/stderr 实时显示在日志区。"""
         if self.busy:
-            self._log(f"⏳ 有任务在运行，本任务已排队…")
+            self._log("⚠ 有任务在运行：新任务将取消旧任务（exclusive worker）")
         self.busy = True
         self.action_refresh()
         self._log(f"$ {' '.join(cmd)}")
+        proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd, cwd=cwd,
@@ -511,11 +537,11 @@ class NetGenTui(App):
                 self._log(line.decode(errors="replace").rstrip())
             rc = await proc.wait()
         except asyncio.CancelledError:
-            # 用户强制退出：终止子进程，避免残留训练
-            if self._proc and self._proc.returncode is None:
+            # 用户强制退出 / 新任务接管：终止本次任务的子进程，避免残留训练
+            if proc is not None and proc.returncode is None:
                 try:
-                    self._proc.terminate()
-                    self._log("✗ 任务已终止（用户退出）")
+                    proc.terminate()
+                    self._log("✗ 上一个任务已被取消（被新任务接管或退出）")
                 except Exception:
                     pass
             rc = 130
@@ -523,7 +549,9 @@ class NetGenTui(App):
             self._log(f"✗ 执行失败: {e}")
             rc = 1
         finally:
-            self._proc = None
+            # 只清自己的句柄，避免与接管的新任务发生竞态
+            if self._proc is proc:
+                self._proc = None
             self.busy = False
             self._quit_armed = False
         self._log(f"✓ 任务结束（退出码 {rc}）")
@@ -737,8 +765,7 @@ class NetGenTui(App):
                 self._log(f"用法: sweep <id> [--epochs N] [--lrs ...] "
                           f"[--batches ...] [--device ...]")
                 return
-            rest = [a for a in args[1:] if not a.startswith("--device")]
-            dev = [a for a in args[1:] if a.startswith("--device")]
+            rest, dev = _extract_flag(list(args[1:]), "--device")
             self._run([PYTHON, RUNPY, "sweep", ident, "--dir",
                        self.models_dir] + dev + rest)
         elif cmd == "generate":
@@ -767,6 +794,17 @@ class NetGenTui(App):
             self._run([PYTHON, RUNPY, "clean", "--dir", self.models_dir]
                       + args)
         elif cmd == "export":
+            # 默认输出到模型目录，避免写到 TUI 的启动目录
+            if "--output" not in args and "-o" not in args:
+                fmt = "md"
+                for i, a in enumerate(args):
+                    if a == "--format" and i + 1 < len(args):
+                        fmt = args[i + 1]
+                    elif a.startswith("--format="):
+                        fmt = a.split("=", 1)[1]
+                ext = {"md": "md", "csv": "csv", "json": "json"}.get(fmt, "md")
+                args = args + ["--output", os.path.join(
+                    self.models_dir, f"comparison_report.{ext}")]
             self._run([PYTHON, RUNPY, "export", "--dir", self.models_dir]
                       + args)
         elif cmd in ("cfg", "config"):
@@ -801,23 +839,42 @@ class NetGenTui(App):
         """列出现在正在跑的训练/评估进程（不杀进程）。"""
         try:
             import psutil
+            import time
         except ImportError:
             self._log("✗ 需要 psutil（pip install psutil）")
             return
-        found = False
-        for p in psutil.process_iter(["pid", "cmdline", "cpu_percent",
-                                      "memory_percent"]):
+        targets = []
+        for p in psutil.process_iter(["pid", "cmdline"]):
             try:
                 cmd = " ".join(p.info["cmdline"] or [])
             except Exception:
                 continue
             if any(t in cmd for t in ("train.py", "eval.py", "sweep.py",
                                       "benchmark", "run.py")):
-                found = True
-                self._log(f"  pid {p.info['pid']:>6d}  cpu {p.info['cpu_percent']:5.1f}%"
-                          f"  mem {p.info['memory_percent']:4.1f}%  {cmd[-60:]}")
-        if not found:
+                targets.append((p.info["pid"], cmd))
+        if not targets:
             self._log("  无运行中的训练进程")
+        else:
+            # psutil 的 cpu_percent 首轮恒为 0（基准采样），需要两段采样
+            handles = {}
+            for pid, _ in targets:
+                try:
+                    h = psutil.Process(pid)
+                    h.cpu_percent(None)
+                    handles[pid] = h
+                except Exception:
+                    pass
+            time.sleep(0.2)
+            for pid, cmd in targets:
+                h = handles.get(pid)
+                if h is None:
+                    self._log(f"  pid {pid:>6d}  （已退出）  {cmd[-60:]}")
+                    continue
+                try:
+                    self._log(f"  pid {pid:>6d}  cpu {h.cpu_percent(None):5.1f}%"
+                              f"  mem {h.memory_percent():4.1f}%  {cmd[-60:]}")
+                except Exception:
+                    self._log(f"  pid {pid:>6d}  （不可访问）  {cmd[-60:]}")
         self._log("提示: 结束进程需手动 kill <pid>（管理器不杀进程）")
 
     def _cmd_deps(self) -> None:

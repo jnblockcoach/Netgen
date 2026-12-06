@@ -227,3 +227,11 @@ def test_set_model_params_unknown_key(scratch):
 def test_set_model_params_not_found(scratch):
     out = set_model_params(scratch, '999', EPOCHS=1)
     assert 'not found' in out
+
+
+def test_scan_recognizes_multi_digit_index(tmp_path):
+    d = os.path.join(tmp_path, '1000-mlp-x')
+    os.makedirs(d)
+    open(os.path.join(d, 'config.py'), 'w').write('INPUT_DIM = 1\n')
+    models = scan_models(str(tmp_path))
+    assert len(models) == 1 and models[0].index == 1000

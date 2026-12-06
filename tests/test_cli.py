@@ -94,3 +94,24 @@ def test_generate_count_zero_rejected(scratch, capsys):
               "--arch", "mlp", "-o", os.path.join(scratch, "m")])
     assert rc == 1
     assert "count" in capsys.readouterr().err
+
+
+def test_generate_continues_numbering(scratch):
+    """Generating twice into the same dir must not create duplicate IDs."""
+    out = os.path.join(scratch, "models")
+    rc = run(["generate", "--range", "5000-8000", "--count", "2", "--arch",
+              "mlp", "--device", "cpu", "--seed", "1", "-o", out])
+    assert rc == 0
+    rc = run(["generate", "--range", "5000-8000", "--count", "1", "--arch",
+              "wide", "--device", "cpu", "--seed", "2", "-o", out])
+    assert rc == 0
+    from netgen.manager import scan_models
+    models = scan_models(out)
+    assert len(models) == 3
+    assert len({m.index for m in models}) == 3, [m.index for m in models]
+
+
+def test_monitor_invalid_limit_message(scratch, capsys):
+    rc = run(["monitor", "--once", "--cpu", "200"])
+    assert rc == 1
+    assert "cpu limit must be in" in capsys.readouterr().err

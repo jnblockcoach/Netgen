@@ -286,7 +286,7 @@ def run_monitor(cpu_limit: float = 70.0, gpu_limit: float = 80.0,
             lines.append(f"\nrefreshing every {interval:g}s · warnings so far: {warn_count} · Ctrl+C to quit")
 
             screen = '\n'.join(lines)
-            screens.append(screen)
+            screens = [screen]  # 只保留最后一屏（长时间运行不占内存）
             if tty:
                 sys.stdout.write('\033[H\033[2J' + screen + '\n')
             else:

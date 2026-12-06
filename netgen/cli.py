@@ -243,8 +243,14 @@ def _cmd_generate(args):
         print(f"Note: Found {len(candidates)} candidates (requested {args.count}).")
 
     generated = 0
+    # 编号续号：与目录中已有模型错开，避免两个 001 并存（后者不可达）
+    from .manager import scan_models
+    start_index = max((m.index for m in scan_models(output_dir)), default=0) + 1
+    if start_index > 1:
+        print(f"Note: continuing numbering at {start_index:03d} "
+              f"(existing models found)")
     tasks = [
-        (output_dir, i + 1, desc, code, "M{}", params, input_dim, output_dim,
+        (output_dir, start_index + i, desc, code, "M{}", params, input_dim, output_dim,
          model_type, args.dataset, device_priority)
         for i, (desc, code, params, input_dim, output_dim, model_type) in enumerate(candidates[:args.count])
     ]
@@ -322,6 +328,9 @@ def _cmd_monitor(args):
                     args.duration, args.once, pids)
     except SystemExit as e:
         print(str(e), file=sys.stderr)
+        return 1
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
         return 1
     return 0
 

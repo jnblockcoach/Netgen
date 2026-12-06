@@ -165,10 +165,11 @@ def test_tui_refresh_keeps_selection():
             await pilot.pause()
             app.action_detail()
             await pilot.pause()
-            assert app._selected == '2'
+            sel = app._selected
+            assert sel and sel.startswith('002'), sel  # folder_name 唯一标识
             app.action_refresh()  # 刷新后选中/详情保持
             await pilot.pause()
-            assert app._selected == '2'
+            assert app._selected == sel
             assert '002' in app._detail_text
 
     asyncio.run(_inner())
@@ -335,3 +336,36 @@ def test_tui_quit_forced_while_busy():
             assert not app.is_running  # 已退出
 
     asyncio.run(_inner())
+
+
+def test_tui_duplicate_ids_do_not_crash():
+    """历史数据里同一编号出现两次时，TUI 不应崩溃（folder_name 作 key）。"""
+    import os
+    from netgen import find_candidates
+    from netgen.generator import gen_folder
+    d = tempfile.mkdtemp(prefix='ngtui_')
+    for seed, arch in ((1, 'mlp'), (2, 'wide')):
+        c = find_candidates(5000, 20000, 1, seed=seed, arch_filter=[arch])[0]
+        gen_folder(d, 1, f"{c[0]}-dup{seed}", c[1], "M{}", c[2], c[3], c[4],
+                   c[5], device_priority=['cpu'])
+    app = NetGenTui(models_dir=d)
+
+    async def _inner():
+        async with app.run_test(size=(120, 40)) as pilot:
+            table = app.query_one('#models-table')
+            assert table.row_count == 2
+            await pilot.press('down')
+            await pilot.pause()
+            assert app._selected and 'dup2' in app._selected
+
+    asyncio.run(_inner())
+
+
+def test_extract_flag():
+    from manager.tui import _extract_flag
+    rest, dev = _extract_flag(['--lrs', '0.001', '--device', 'cpu'], '--device')
+    assert rest == ['--lrs', '0.001'] and dev == ['--device', 'cpu']
+    rest, dev = _extract_flag(['--device=cuda,mps', '--epochs', '2'], '--device')
+    assert rest == ['--epochs', '2'] and dev == ['--device', 'cuda,mps']
+    rest, dev = _extract_flag(['--epochs', '2'], '--device')
+    assert rest == ['--epochs', '2'] and dev == []
