@@ -566,6 +566,18 @@ def _inject_val_split(code: str, model_type: str) -> str:
         code = code.replace("    history.append((e,recon_loss))\n", _VAL_AE + "    history.append((e,recon_loss))\n")
     elif model_type == 'mt':
         code = code.replace("    history.append((e,loss_val,a1,a2))\n", _VAL_MT + "    history.append((e,loss_val,a1,a2))\n")
+
+    # 4. best_model.pth / 早停的判据改用验证集指标（val_loss 已在上方定义）。
+    #    训练集 loss 下降而验证集上升时，旧逻辑保存的是过拟合模型。
+    if model_type in ('ce', 'cnn', 'rnn', 'mse', 'ae', 'vae', 'mt'):
+        code = code.replace(
+            "if loss_val<best_loss:\n        best_loss=loss_val",
+            "if val_loss<best_loss:\n        best_loss=val_loss")
+        code = code.replace(
+            "if recon_loss<best_loss:\n        best_loss=recon_loss",
+            "if val_loss<best_loss:\n        best_loss=val_loss")
+        # 日志脚注与打印文案同步（best_loss 现在语义是验证集最优）
+        code = code.replace("(loss={best_loss:.4f})", "(val_loss={best_loss:.4f})")
     return code
 
 

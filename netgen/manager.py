@@ -674,18 +674,8 @@ def sweep_model(directory: str, identifier: str, epochs: int = 5,
                    cwd=model.folder_path)
 
     # ── Write the winning hyperparameters back into config.py ──
-    config_path = os.path.join(model.folder_path, 'config.py')
-    try:
-        cfg = open(config_path, encoding='utf-8').read()
-        import re
-        cfg = re.sub(r'^LR = .*', f'LR = {best["lr"]:g}                   # learning rate (set by netgen sweep)',
-                     cfg, count=1, flags=re.M)
-        cfg = re.sub(r'^BATCH_SIZE = .*',
-                     f'BATCH_SIZE = {best["bs"]}              # batch size (set by netgen sweep)',
-                     cfg, count=1, flags=re.M)
-        open(config_path, 'w', encoding='utf-8').write(cfg)
-    except OSError:
-        pass
+    update_config(os.path.join(model.folder_path, 'config.py'),
+                  LR=best['lr'], BATCH_SIZE=best['bs'])
 
     # ── Report ──
     lines = [

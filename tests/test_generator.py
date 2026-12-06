@@ -159,3 +159,22 @@ def test_val_split_denominator_uses_train_subset(scratch):
     train = open(os.path.join(folder, 'train.py'), encoding='utf-8').read()
     assert '/len(_train_ds)' in train
     assert ')/len(ds)' not in train.replace(')/len(_train_ds)', '')
+
+
+def test_best_model_criterion_uses_val_loss(scratch):
+    """best_model.pth / early stopping must key on val_loss when available."""
+    from netgen import find_candidates
+    from netgen.generator import gen_folder
+    for arch, rng in (('mlp', (5000, 20000)), ('gan', (5000, 20000))):
+        c = find_candidates(*rng, 1, seed=3, arch_filter=[arch])[0]
+        desc, code, params, inp, outp, mtype = c
+        folder = gen_folder(scratch, 1 if arch == 'mlp' else 2, desc, code,
+                            "M{}", params, inp, outp, mtype,
+                            device_priority=['cpu'])
+        train = open(os.path.join(folder, 'train.py'), encoding='utf-8').read()
+        if mtype in ('ce', 'cnn', 'rnn', 'mse', 'ae', 'vae', 'mt'):
+            assert 'if val_loss<best_loss' in train
+            assert '(val_loss={best_loss:.4f})' in train
+        else:
+            # gan/contrastive/siamese have no val metric — unchanged
+            assert 'if val_loss<best_loss' not in train

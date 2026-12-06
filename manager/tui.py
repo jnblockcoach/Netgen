@@ -606,8 +606,7 @@ class NetGenTui(App):
         self._log(f"超参搜索 {ident}：1 epoch × lr=[0.001,0.01] batch=64 "
                   f"（命令栏可自定义: sweep {ident} --lrs ... --batches ...）")
         self._run([PYTHON, RUNPY, "sweep", ident, "--dir", self.models_dir,
-                   "--epochs", "1", "--lrs", "0.001,0.01", "--batches", "64",
-                   "--device", "cpu"])
+                   "--epochs", "1", "--lrs", "0.001,0.01", "--batches", "64"])
 
     def action_params(self) -> None:
         """调整选中模型的训练参数（写回 config.py）。"""
